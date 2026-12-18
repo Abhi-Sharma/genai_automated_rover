@@ -42,6 +42,16 @@ DEF EPUCK E-puck {
       width 256
       height 256
     }
+    Camera {
+      translation 0.0395 0 -0.0206
+      name "can recognition camera"
+      fieldOfView 1.57
+      width 224
+      height 224
+      recognition Recognition {
+        maxRange 2
+      }
+    }
     InertialUnit {
       name "IMU"
     }

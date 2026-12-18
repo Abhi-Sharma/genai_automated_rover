@@ -3,6 +3,9 @@ from dataclasses import dataclass
 from typing import List, Tuple
 import numpy as np
 import math
+import os
+import matplotlib
+matplotlib.use(os.environ.get("MPLBACKEND", "Agg"))
 import matplotlib.pyplot as plt
 import random
 from logger import Logger
@@ -69,6 +72,62 @@ class Path(List[Waypoint]):
                 + " --> ".join(map(str, self[-2:]))
             )
         return " --> ".join(map(str, self))
+
+
+class _MissionObstacleMap:
+    """Combines fixed obstacles with user-selected no-go regions for RRT* checks."""
+
+    def __init__(self, obstacle_map, extra_rectangles, start, regions):
+        self._obstacle_map = obstacle_map
+        self._extra_rectangles = list(extra_rectangles)
+        self._start = np.asarray(start, dtype=float)
+        self._regions = list(regions)
+
+    def __iter__(self):
+        return iter(list(self._obstacle_map) + self._extra_rectangles)
+
+    def is_inside_obstacle(self, point: Point, robot_radius: float = 0) -> bool:
+        if self._obstacle_map.is_inside_obstacle(point, robot_radius):
+            # If the robot's current start pose is grazing the inflated margin
+            # (outside the physical obstacle at radius=0), allow immediate
+            # escape samples near start so RRT* can plan away from the wall.
+            if (
+                robot_radius > 0
+                and np.linalg.norm(point.to_numpy() - self._start) <= max(robot_radius, 0.04)
+                and self._obstacle_map.is_inside_obstacle(Waypoint(*self._start), robot_radius)
+                and not self._obstacle_map.is_inside_obstacle(point, 0.0)
+            ):
+                return False
+            return True
+        if np.linalg.norm(point.to_numpy() - self._start) < 1e-6:
+            return False
+        for region, rectangle in zip(self._regions, self._extra_rectangles):
+            x_min, y_min, x_max, y_max = rectangle.to_list()
+            if (
+                x_min - robot_radius <= point.x <= x_max + robot_radius
+                and y_min - robot_radius <= point.y <= y_max + robot_radius
+            ):
+                start_in_region = (
+                    x_min <= self._start[0] <= x_max
+                    and y_min <= self._start[1] <= y_max
+                )
+                if start_in_region:
+                    progress = {
+                        "left": x_max - point.x,
+                        "right": point.x - x_min,
+                        "bottom": y_max - point.y,
+                        "top": point.y - y_min,
+                    }[region]
+                    start_progress = {
+                        "left": x_max - self._start[0],
+                        "right": self._start[0] - x_min,
+                        "bottom": y_max - self._start[1],
+                        "top": self._start[1] - y_min,
+                    }[region]
+                    if progress < start_progress - 1e-3:
+                        continue
+                return True
+        return False
 
 
 class ObstaclesMap:
@@ -340,12 +399,21 @@ class RRT:
             lambda event: [exit(0) if event.key == "escape" else None],
         )
         if rnd is not None:
-            plt.plot(rnd.x, rnd.y, "^r")  # the random node
+            plt.plot(rnd.x, rnd.y, "^r", label="sampled point")
             if self.robot_radius > 0.0:
                 self.plot_circle(rnd.x, rnd.y, self.robot_radius, "-r")
+        first_edge = True
         for node in self.node_list:
             if node.parent:
-                plt.plot(node.path_x, node.path_y, "-g")
+                plt.plot(
+                    node.path_x,
+                    node.path_y,
+                    "-g",
+                    linewidth=0.7,
+                    alpha=0.45,
+                    label="RRT* search tree" if first_edge else "_nolegend_",
+                )
+                first_edge = False
 
         # for (ox, oy, size) in self.obstacle_list:
         #     self.plot_circle(ox, oy, size)
@@ -371,11 +439,17 @@ class RRT:
                 "-k",
             )
 
-        plt.plot(self.start.x, self.start.y, "or")  # the start
-        plt.plot(self.end.x, self.end.y, "xr")  # the goal
+        plt.plot(self.start.x, self.start.y, "ob", label="robot / start")
+        plt.plot(self.end.x, self.end.y, "*m", markersize=10, label="GenAI goal")
         plt.axis("equal")
         plt.axis([self.min_rand, self.max_rand, self.min_rand, self.max_rand])
-        plt.pause(0.01)
+        plt.xlabel("x (m)")
+        plt.ylabel("y (m)")
+        plt.title("RRT* search tree")
+        plt.grid(True, alpha=0.2)
+        plt.legend(loc="upper right", fontsize="small")
+        if plt.isinteractive():
+            plt.pause(0.01)
 
     @staticmethod
     def plot_rectangle(rect: Rectangle, color="b"):
@@ -426,6 +500,13 @@ class RRT:
         if node is None:
             return False
 
+        point_check = getattr(obstacle_list, "is_inside_obstacle", None)
+        if callable(point_check):
+            for x, y in zip(node.path_x, node.path_y):
+                if point_check(Waypoint(x, y), robot_radius=robot_radius):
+                    return False
+            return True
+
         for rectangle in obstacle_list:
             # Adjust the bounds of the rectangle by the robot's radius
             x_min, y_min, x_max, y_max = rectangle.to_list()
@@ -466,7 +547,9 @@ class RRTStar(RRT):
         obstacle_map: ObstaclesMap,
         rand_area: Tuple[float, float],
         expand_dis: float = 0.1,
-        path_resolution: float = 0.001,
+        # 1 cm samples are dense enough for collision checking with a 3.55 cm
+        # robot radius and produce a manageable sequential follower route.
+        path_resolution: float = 0.01,
         goal_sample_rate: int = 20,
         max_iter: int = 500,
         connect_circle_dist=0.5,
@@ -705,7 +788,7 @@ class DeliberativeLayer:
         self,
         obstacle_map: ObstaclesMap,
         rand_area: float,
-        path_resolution: float = 0.001,
+        path_resolution: float = 0.01,
         expand_dis: float = 0.1,
         play_area: Optional[Tuple[float, float, float, float]] = None,
         max_iter: int = 1000,
@@ -732,11 +815,47 @@ class DeliberativeLayer:
         self.__connect_circle_dist = connect_circle_dist
         self.__path = None
         self.__path_iterator = None
+        self.__avoid_regions = []
+
+    def set_avoid_regions(self, regions: List[str]) -> None:
+        allowed = {"left", "right", "top", "bottom"}
+        if any(region not in allowed for region in regions):
+            raise ValueError("Unsupported mission avoid-region")
+        self.__avoid_regions = list(dict.fromkeys(regions))
+
+    def __avoid_region_rectangles(self) -> List[Rectangle]:
+        if not self.__avoid_regions:
+            return []
+        xmin, xmax, ymin, ymax = self.__play_area
+        xmid, ymid = (xmin + xmax) / 2, (ymin + ymax) / 2
+        bounds = {
+            "left": (xmin, xmid, ymin, ymax),
+            "right": (xmid, xmax, ymin, ymax),
+            "bottom": (xmin, xmax, ymin, ymid),
+            "top": (xmin, xmax, ymid, ymax),
+        }
+        rectangles = []
+        for region in self.__avoid_regions:
+            rxmin, rxmax, rymin, rymax = bounds[region]
+            rectangles.append(
+                Rectangle(Waypoint(rxmin, rymax), Waypoint(rxmax, rymin))
+            )
+        return rectangles
 
     def is_inside_obstacle(self, point: Tuple[float, float]) -> bool:
-        return self.__obstacle_map.is_inside_obstacle(
-            Waypoint(*point), robot_radius=self.ROBOT_RADIUS
-        )
+        waypoint = Waypoint(*point)
+        if self.__obstacle_map.is_inside_obstacle(
+            waypoint, robot_radius=self.ROBOT_RADIUS
+        ):
+            return True
+        for rectangle in self.__avoid_region_rectangles():
+            x_min, y_min, x_max, y_max = rectangle.to_list()
+            if (
+                x_min - self.ROBOT_RADIUS <= waypoint.x <= x_max + self.ROBOT_RADIUS
+                and y_min - self.ROBOT_RADIUS <= waypoint.y <= y_max + self.ROBOT_RADIUS
+            ):
+                return True
+        return False
 
     def get_random_goal(self) -> Tuple[float, float]:
         while self.is_inside_obstacle(
@@ -756,13 +875,22 @@ class DeliberativeLayer:
         goal: Tuple[float, float],
         show_animation=False,
         retry_on_failure=True,
+        planner_label="GenAI goal",
     ) -> Path:
         """Raises PathDoesNotExist if the path does not exist."""
+        if show_animation:
+            plt.ion()
+        planning_map = _MissionObstacleMap(
+            self.__obstacle_map,
+            self.__avoid_region_rectangles(),
+            start,
+            self.__avoid_regions,
+        )
         rrt_star = RRTStar(
             start=start,
             goal=goal,
             rand_area=self.__rand_area,
-            obstacle_map=self.__obstacle_map,
+            obstacle_map=planning_map,
             path_resolution=self.__path_resolution,
             expand_dis=self.__expand_dis,
             play_area=self.__play_area,
@@ -771,32 +899,53 @@ class DeliberativeLayer:
             connect_circle_dist=self.__connect_circle_dist,
         )
 
-        while True:
+        attempts = 0
+        while attempts < 3:
+            attempts += 1
             try:
                 self.__path = rrt_star.planning(animation=show_animation)
                 self.__path_iterator = iter(self.__path)
                 break
             except PathDoesNotExist:
-                if not retry_on_failure:
+                if not retry_on_failure or attempts >= 3:
                     raise
-                Logger.warning("Failed to find a path. Retrying...")
+                Logger.warning(f"Failed to find a path (attempt {attempts}/3). Retrying...")
+        if self.__path is None:
+            raise PathDoesNotExist("Failed to find a path after 3 attempts.")
 
-        if show_animation:  # plot the final path
-            plt.plot(
-                [point.x for point in self.__path],
-                [point.y for point in self.__path],
-                "-r",
-                linewidth=2.5,
-            )
+        # Always save a static graph. Interactive plotting from a Webots
+        # controller can conflict with Webots' Qt/GTK event loop.
+        if show_animation:
             plt.pause(0.03)
-            rrt_star.draw_graph()
+        rrt_star.draw_graph()
+        plt.plot(
+            [point.x for point in self.__path],
+            [point.y for point in self.__path],
+            "-r",
+            linewidth=2.5,
+            label="planned route",
+        )
+        plt.title(f"RRT* route | {planner_label}")
+        plt.xlabel("x (m)")
+        plt.ylabel("y (m)")
+        plt.legend(loc="upper right", fontsize="small")
+        plt.tight_layout()
+        plt.savefig("planning_graph.png", dpi=160, bbox_inches="tight")
+        if not show_animation:
+            plt.close()
 
         return self.__path
 
     def get_path(self) -> Path:
         return self.__path
 
+    def clear_path(self) -> None:
+        self.__path = None
+        self.__path_iterator = None
+
     def get_next_waypoint(self) -> Waypoint:
+        if self.__path_iterator is None:
+            raise PathTraversalCompleted("There is no active path to follow.")
         try:
             return next(self.__path_iterator)
         except StopIteration:

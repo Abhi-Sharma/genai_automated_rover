@@ -1,9 +1,9 @@
 from typing import Literal
+import os
 import numpy as np
 import cv2
 import random
 import torch
-from matplotlib import use
 
 
 # -------------------------------------
@@ -113,6 +113,34 @@ def find_position(H, image_left, image_right):
     return x_min, y_min, x_max, y_max
 
 
+def extract_webots_can_detections(recognition_objects, frame_width, fov):
+    """Convert Webots labels for its Can PROTO into camera detections."""
+    expected = np.array([2.0 / 3.0, 0.0, 0.0])
+    focal_px = frame_width / (2 * np.tan(fov / 2))
+    detections = []
+    for obj in recognition_objects:
+        colors = np.asarray(obj.get("colors", ()), dtype=float).reshape(-1, 3)
+        if not any(np.allclose(color, expected, atol=0.002) for color in colors):
+            continue
+        center_x, _center_y = obj["position_on_image"]
+        bbox_width, bbox_height = obj["size_on_image"]
+        if bbox_width <= 0:
+            continue
+        x_min = center_x - bbox_width / 2
+        x_max = center_x + bbox_width / 2
+        angle = float(np.arctan((center_x - frame_width / 2) / focal_px))
+        optical_depth = focal_px * 0.0635 / bbox_width
+        detections.append({
+            "class_name": "soda_can",
+            "confidence": 1.0,
+            "bbox": (float(x_min), 0.0, float(x_max), float(bbox_height)),
+            "distance": float(optical_depth / max(np.cos(angle), 1e-6)),
+            "angle": angle,
+            "source": "Webots camera recognition",
+        })
+    return detections
+
+
 # -------------------------------------
 # End of functions for object recognition
 # -------------------------------------
@@ -123,34 +151,53 @@ def find_position(H, image_left, image_right):
 # -------------------------------------
 class ObjectRecognizer:
     def __init__(self, robot) -> None:
+        self.__robot = robot
+        self.__fov = robot.getFov()  # in radian
         self.__target_image_gray = read_image("sift_reference_target.png")
         self.__kp_target, self.__des_target = SIFT(self.__target_image_gray)
-        self.__k = 4  # hyperparameter
-        self.__target_size = 0.0635  # in meters, must be known in advance
-        self.__fov = robot.getFov()  # in radian
-        self.__focal_length = self.__target_image_gray.shape[1] / (
-            2 * np.tan(self.__fov / 2)
+        self.__k = 4
+        weights = os.environ.get("ROVER_YOLO_WEIGHTS")
+        if weights:
+            if not os.path.isfile(weights):
+                raise FileNotFoundError(f"ROVER_YOLO_WEIGHTS does not exist: {weights}")
+            self.yolo_model = torch.hub.load(
+                "ultralytics/yolov5", "custom", path=weights,
+                force_reload=False, verbose=False,
+            ).to("cpu")
+            self.detector_source = f"custom weights: {weights}"
+        else:
+            self.yolo_model = torch.hub.load(
+                "ultralytics/yolov5", "yolov5s", pretrained=True,
+                force_reload=False, verbose=False,
+            ).to("cpu")
+            self.detector_source = "YOLOv5s COCO pretrained"
+        names = self.yolo_model.names
+        self.class_names = set(
+            str(name).lower() for name in (names.values() if isinstance(names, dict) else names)
         )
-        self.possibilities = ["cup", "bottle", "cell phone", "book"]
-        self.yolo_model = torch.hub.load(
-            "ultralytics/yolov5",
-            "yolov5s",
-            pretrained=True,
-            force_reload=False,
-            verbose=False,
-        ).to("cpu")
-        use("TkAgg")  # use TkAgg backend to avoid conflicts with other libraries
+        self.simulation_can_recognition = bool(robot.has_can_recognition())
+        if self.simulation_can_recognition and "soda_can" not in self.class_names:
+            self.detector_source += " + Webots camera recognition (simulation cans)"
 
-    def compute_distance_and_angle(self, x_min, x_max, scene_image):
-        """Computes the distance and angle of the target object in the scene image from the coordinates"""
-        if x_min is None:
+    def supports_class(self, class_name: str) -> bool:
+        return class_name.lower() in self.class_names or (
+            class_name.lower() == "soda_can" and self.simulation_can_recognition
+        )
+
+    def compute_distance_and_angle(self, bbox, scene_image, object_width_m=0.066):
+        """Estimate radial distance and camera-right bearing from pinhole geometry."""
+        if bbox is None:
             return None, None
-        target_size = x_max - x_min
-        distance = self.__focal_length * self.__target_size / target_size
-        image_center = scene_image.shape[1] / 2
-        target_center = (x_min + x_max) / 2
-        angle = (target_center - image_center) / image_center * (self.__fov / 2)
-        return distance, angle
+        x_min, _y_min, x_max, _y_max = bbox
+        bbox_width = x_max - x_min
+        if bbox_width <= 0:
+            return None, None
+        width = scene_image.shape[1]
+        focal_px = width / (2 * np.tan(self.__fov / 2))
+        optical_depth = focal_px * object_width_m / bbox_width
+        center_x = (x_min + x_max) / 2
+        bearing = float(np.arctan((center_x - width / 2) / focal_px))
+        return float(optical_depth / max(np.cos(bearing), 1e-6)), bearing
 
     def detect_objects(
         self, scene_image: np.ndarray, *, model: Literal["YOLO", "SIFT"]
@@ -158,6 +205,8 @@ class ObjectRecognizer:
         if model == "YOLO":
             return self.__detect_objects_yolo(scene_image)
         elif model == "SIFT":
+            if self.__target_image_gray is None:
+                return None
             return self.__detect_objects_sift(scene_image)
         else:
             raise ValueError("Invalid object detection algorithm")
@@ -204,29 +253,50 @@ class ObjectRecognizer:
         )
         if x_max and x_min and (x_max - x_min) < 0.01:
             return None
-        distance, angle = self.compute_distance_and_angle(x_min, x_max, scene_image)
+        distance, angle = self.compute_distance_and_angle(
+            (x_min, y_min, x_max, y_max), scene_image, object_width_m=0.0635
+        )
         if distance is None:
             return None
         cv2.imwrite("test.png", scene_image)  # save the image for debugging
-        return [(distance, angle)]
+        return [
+            {
+                "class_name": "reference-target",
+                "distance": float(distance),
+                "angle": float(angle),
+            }
+        ]
 
     def __detect_objects_yolo(self, scene_image: np.ndarray) -> np.ndarray:
         """Detects target objects in the image and returns the coordinates of the object(s) if any."""
+        if scene_image is None:
+            return None
         scene_image = cv2.cvtColor(scene_image, cv2.COLOR_RGB2BGR)
         results = self.yolo_model(scene_image)
-        results.render()
-        if len(results.xyxy[0]) == 0:
-            return None
-        x_min = results.xyxy[0][0][0]
-        x_max = results.xyxy[0][0][2]
-        distance, angle = self.compute_distance_and_angle(x_min, x_max, scene_image)
-        class_name = results.names[int(results.xyxy[0][0][5])]
-        # print(class_name) # to show the class name of the detected object
-        if (class_name not in self.possibilities) or distance is None:
-            return None
-        cv2.imwrite(r"test.jpg", scene_image)  # save the image with boxes
-        # distance = self.__map(distance, 0.15875, 0.21759, 0.3968, 0.5156)
-        return [(distance, angle)]
+        detections = []
+        for row in results.xyxy[0]:
+            bbox = tuple(float(row[i]) for i in range(4))
+            confidence = float(row[4])
+            class_name = str(results.names[int(row[5])]).lower()
+            object_width = 0.066 if class_name == "soda_can" else 0.075
+            distance, angle = self.compute_distance_and_angle(bbox, scene_image, object_width)
+            if distance is None:
+                continue
+            detections.append(
+                {
+                    "class_name": class_name,
+                    "confidence": confidence,
+                    "bbox": bbox,
+                    "distance": float(distance),
+                    "angle": float(angle),
+                    "source": self.detector_source,
+                }
+            )
+        if self.simulation_can_recognition and "soda_can" not in self.class_names:
+            detections.extend(extract_webots_can_detections(
+                self.__robot.get_can_recognition_objects(), scene_image.shape[1], self.__fov
+            ))
+        return detections or None
 
     def __map(self, x, in_min, in_max, out_min, out_max):
         return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min

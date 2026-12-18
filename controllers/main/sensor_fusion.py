@@ -7,9 +7,8 @@ class SensorFusion:
 
     The e-puck has 8 distance sensors:
         ds0, ds7 -> front
-        ds1, ds6 -> front-left / front-right
-        ds2, ds5 -> left / right
-        ds3, ds4 -> rear
+        ds1/ds2/ds3 -> front-right/right/rear-right
+        ds6/ds5/ds4 -> front-left/left/rear-left
     """
 
     def __init__(self, robot, sensor_max=1000.0):
@@ -20,13 +19,19 @@ class SensorFusion:
         values = self.robot.get_distances()
 
         # Group sensors according to their orientation.
-        front = float(np.max(values[[0, 7]]))
-        front_left = float(values[1])
-        front_right = float(values[6])
-        left = float(values[2])
-        right = float(values[5])
-        rear_left = float(values[3])
-        rear_right = float(values[4])
+        # project_world.wbt maps 0 m -> sensor value 0 and 0.05 m -> 1000.
+        # Lower values therefore mean closer obstacles; use the minimum of the
+        # two forward sensors to represent the nearest reading.
+        front = float(np.min(values[[0, 7]]))
+        # In project_world.wbt, positive sensor yaw is counter-clockwise
+        # (robot-left) in the arena x/y plane. Therefore ds1/ds2/ds3 are on
+        # the robot's right and ds6/ds5/ds4 are on its left.
+        front_left = float(values[6])
+        front_right = float(values[1])
+        left = float(values[5])
+        right = float(values[2])
+        rear_left = float(values[4])
+        rear_right = float(values[3])
 
         return {
             "front": front,
@@ -41,15 +46,14 @@ class SensorFusion:
 
     def get_risk(self, value):
         """
-        Convert sensor strength into a simple risk level.
+        Convert this world's inverse-range lookup values into risk levels.
 
-        NOTE:
-        Webots sensor values are raw values, so we will calibrate
-        these thresholds after observing the real values.
+        The configured sensor table maps a reading near zero to contact and
+        1000 to 5 cm or farther, so smaller values indicate more risk.
         """
-        if value >= 800:
+        if value <= 200:
             return "HIGH"
-        elif value >= 400:
+        elif value <= 600:
             return "MEDIUM"
         else:
             return "LOW"

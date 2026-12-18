@@ -11,20 +11,20 @@ class Logger:
 
     @classmethod
     def info(cls, message):
-        print(cls.blue + message + cls.reset)
+        print(cls.blue + message + cls.reset, flush=True)
 
     @classmethod
     def warning(cls, message):
-        print(cls.yellow + message + cls.reset)
+        print(cls.yellow + message + cls.reset, flush=True)
 
     @classmethod
     def error(cls, message):
-        print(cls.red + message + cls.reset)
+        print(cls.red + message + cls.reset, flush=True)
 
     @classmethod
     def critical(cls, message):
-        print(cls.bold_red + message + cls.reset)
+        print(cls.bold_red + message + cls.reset, flush=True)
 
     @classmethod
     def success(cls, message):
-        print(cls.green + message + cls.reset)
+        print(cls.green + message + cls.reset, flush=True)

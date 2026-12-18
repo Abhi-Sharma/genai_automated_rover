@@ -5,7 +5,6 @@ from robot import Robot
 from math import atan2, sqrt
 import re
 from sklearn.cluster import DBSCAN
-from controller import Supervisor
 from constants import play_area
 
 WIDTH, HEIGHT = 256, 256
@@ -21,11 +20,12 @@ class Visualizer:
         self.__robot = robot
         self.__display = self.__robot.getDevice("display")
         self.__obstacle_map = obstacle_map
-        self.__supervisor = Supervisor()
+        self.__supervisor = robot
         self.__root_children = self.__supervisor.getRoot().getField("children")
         self.__waypoint_template = self.__supervisor.getFromDef("WAYPOINT_TEMPLATE")
         self.__generated_nodes = []
         self.__detected_objects = []
+        self.__occluded_objects = []
 
     def __map(self, value, from_lower, from_higher, to_lower, to_higher):
         """Maps a value from the range [`from_lower`, `from_higher`] to the range [`to_lower`, `to_higher`]."""
@@ -146,13 +146,39 @@ class Visualizer:
                 node.remove()
         self.__generated_nodes = []
 
-    def __draw_detected_objects(self, location: Tuple, final=False):
+    def __draw_detected_objects(self, location: Tuple, final=False, occluded=False):
         x, y = location
-        self.__display.setColor(0xFF00FF)
+        self.__display.setColor(0xFFB6C1 if occluded else 0xFF00FF)
         self.__display.setOpacity(0.2)
         if final:
             self.__display.setOpacity(1)
         self.__display.fillOval(x, HEIGHT - y, 7, 7)
+
+    def __is_inside_arena(self, world_point) -> bool:
+        x, y = float(world_point[0]), float(world_point[1])
+        return MAP_MIN_X <= x <= MAP_MAX_X and MAP_MIN_Y <= y <= MAP_MAX_Y
+
+    def __is_occluded(self, world_point) -> bool:
+        """Return whether the estimate is inside or behind a mapped obstacle."""
+        x, y = float(world_point[0]), float(world_point[1])
+        target = Waypoint(x, y)
+        if self.__obstacle_map.is_inside_obstacle(target):
+            return True
+
+        start = self.__robot.get_current_position()
+        delta = np.array([x, y], dtype=float) - np.asarray(start, dtype=float)
+        distance = float(np.linalg.norm(delta))
+        sample_count = max(2, int(distance / 0.02))
+        # Check the ray between robot and target. Endpoints are checked separately.
+        for sample in range(1, sample_count):
+            fraction = sample / sample_count
+            point = Waypoint(
+                float(start[0] + fraction * delta[0]),
+                float(start[1] + fraction * delta[1]),
+            )
+            if self.__obstacle_map.is_inside_obstacle(point):
+                return True
+        return False
 
     def __refresh_display(self, final=False):
         """Redraws the background, obstacles, and detected objects on the display."""
@@ -162,6 +188,8 @@ class Visualizer:
         self.draw_rectangular_obstacles()
         for location in self.__detected_objects:
             self.__draw_detected_objects(location, final)
+        for location in self.__occluded_objects:
+            self.__draw_detected_objects(location, final, occluded=True)
 
     def draw_robot(self):
         self.__display.setColor(0xFF0000)
@@ -172,16 +200,19 @@ class Visualizer:
 
     def draw_detected_objects_on_display(self, location: Tuple):
         distance_to_goal, goal_angle = location
-        robot_x, robot_y = self.__robot.get_current_position()
-        robot_angle = self.__robot.get_current_angle() - goal_angle / 2
+        world_point = self.__robot.point_from_detection(distance_to_goal, goal_angle)
+        if not self.__is_inside_arena(world_point):
+            return False
 
-        x = robot_x + distance_to_goal * np.cos(robot_angle)
-        y = robot_y + distance_to_goal * np.sin(robot_angle)
-
-        x, y = self.__map_to_display(x, y)
+        x, y = self.__map_to_display(*world_point)
+        if self.__is_occluded(world_point):
+            self.__occluded_objects.append((x, y))
+            self.__draw_detected_objects((x, y), occluded=True)
+            return False
 
         self.__detected_objects.append((x, y))
         self.__draw_detected_objects((x, y))
+        return True
 
     def draw_rectangular_obstacles(self) -> None:
         self.__display.setColor(0x0000FF)
@@ -209,6 +240,9 @@ class Visualizer:
             start = node
 
     def finetune_detected_objects(self, neighborhood_radius=30, min_samples=2):
+        if len(self.__detected_objects) == 0:
+            self.__refresh_display(final=True)
+            return []
         self.__detected_objects = np.array(self.__detected_objects)
         db = DBSCAN(eps=neighborhood_radius, min_samples=min_samples).fit(
             self.__detected_objects

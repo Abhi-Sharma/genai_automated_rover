@@ -1,0 +1,341 @@
+{
+  "mission_id": "fa479d5bba",
+  "original_instruction": "explore the arena while avoiding high risk areas",
+  "interpreted_intent": "explore",
+  "mission_name": "Obstacle-Aware Exploration",
+  "interpreter_source": "RULE_BASED_FALLBACK",
+  "mission_status": "STOPPED",
+  "completion_status": "mission stopped by user",
+  "failure_reason": null,
+  "start_time": "2026-12-18T06:14:18.845+00:00",
+  "end_time": "2026-12-18T06:15:31.931+00:00",
+  "simulation_duration_s": 42.27,
+  "start_position_measured": [
+    0.5676130451870077,
+    0.8056354006046829
+  ],
+  "final_position_measured": [
+    0.1038,
+    0.0802
+  ],
+  "areas_explored": {
+    "covered_sectors_measured": 10,
+    "total_free_sectors": 35,
+    "coverage_percent_estimated": 28.6,
+    "unreachable_goals_skipped": 1
+  },
+  "requested_target": null,
+  "target_found": null,
+  "matching_objects_detected": [],
+  "objects_detected_inventory": [
+    {
+      "object_id": "obj-1",
+      "class_name": "soda_can",
+      "source": "Webots camera recognition",
+      "confidence": 1.0,
+      "position": [
+        0.1312,
+        0.8256
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 56.86,
+      "last_seen": 57.12,
+      "observations": 2,
+      "uncertainty_m": 0.047
+    },
+    {
+      "object_id": "obj-2",
+      "class_name": "soda_can",
+      "source": "Webots camera recognition",
+      "confidence": 1.0,
+      "position": [
+        0.36,
+        0.4795
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 57.12,
+      "last_seen": 63.26,
+      "observations": 22,
+      "uncertainty_m": 0.034
+    },
+    {
+      "object_id": "obj-3",
+      "class_name": "traffic light",
+      "source": "YOLOv5s COCO pretrained + Webots camera recognition (simulation cans)",
+      "confidence": 0.424,
+      "position": [
+        0.3743,
+        0.5637
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 61.73,
+      "last_seen": 61.73,
+      "observations": 1,
+      "uncertainty_m": 0.034
+    },
+    {
+      "object_id": "obj-4",
+      "class_name": "soda_can",
+      "source": "Webots camera recognition",
+      "confidence": 1.0,
+      "position": [
+        0.2314,
+        0.1564
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 63.52,
+      "last_seen": 81.18,
+      "observations": 17,
+      "uncertainty_m": 0.039
+    },
+    {
+      "object_id": "obj-5",
+      "class_name": "traffic light",
+      "source": "YOLOv5s COCO pretrained + Webots camera recognition (simulation cans)",
+      "confidence": 0.415,
+      "position": [
+        0.4323,
+        0.2461
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 65.31,
+      "last_seen": 65.31,
+      "observations": 1,
+      "uncertainty_m": 0.047
+    },
+    {
+      "object_id": "obj-6",
+      "class_name": "umbrella",
+      "source": "YOLOv5s COCO pretrained + Webots camera recognition (simulation cans)",
+      "confidence": 0.44,
+      "position": [
+        0.5948,
+        0.327
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 66.08,
+      "last_seen": 66.08,
+      "observations": 1,
+      "uncertainty_m": 0.038
+    },
+    {
+      "object_id": "obj-7",
+      "class_name": "person",
+      "source": "YOLOv5s COCO pretrained + Webots camera recognition (simulation cans)",
+      "confidence": 0.445,
+      "position": [
+        0.6501,
+        0.5381
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 67.1,
+      "last_seen": 67.1,
+      "observations": 1,
+      "uncertainty_m": 0.026
+    },
+    {
+      "object_id": "obj-8",
+      "class_name": "soda_can",
+      "source": "Webots camera recognition",
+      "confidence": 1.0,
+      "position": [
+        0.0294,
+        0.1362
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 72.74,
+      "last_seen": 88.61,
+      "observations": 38,
+      "uncertainty_m": 0.027
+    },
+    {
+      "object_id": "obj-9",
+      "class_name": "person",
+      "source": "YOLOv5s COCO pretrained + Webots camera recognition (simulation cans)",
+      "confidence": 0.689,
+      "position": [
+        0.613,
+        0.1328
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 75.04,
+      "last_seen": 75.04,
+      "observations": 1,
+      "uncertainty_m": 0.029
+    },
+    {
+      "object_id": "obj-10",
+      "class_name": "soda_can",
+      "source": "Webots camera recognition",
+      "confidence": 1.0,
+      "position": [
+        1.0199,
+        0.0977
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 75.55,
+      "last_seen": 76.06,
+      "observations": 3,
+      "uncertainty_m": 0.041
+    },
+    {
+      "object_id": "obj-11",
+      "class_name": "soda_can",
+      "source": "Webots camera recognition",
+      "confidence": 1.0,
+      "position": [
+        1.6754,
+        -0.1674
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 76.32,
+      "last_seen": 76.32,
+      "observations": 1,
+      "uncertainty_m": 0.107
+    },
+    {
+      "object_id": "obj-12",
+      "class_name": "stop sign",
+      "source": "YOLOv5s COCO pretrained + Webots camera recognition (simulation cans)",
+      "confidence": 0.478,
+      "position": [
+        0.3768,
+        0.1666
+      ],
+      "position_type": "estimated_camera_geometry",
+      "first_seen": 81.7,
+      "last_seen": 81.95,
+      "observations": 2,
+      "uncertainty_m": 0.025
+    }
+  ],
+  "navigation_goals_reached": 1,
+  "important_events": [
+    {
+      "timestamp": "2026-12-18T06:14:18.815+00:00",
+      "sim_time": 56.83,
+      "type": "ACCEPTED",
+      "message": "Command accepted: explore the arena while avoiding high risk areas"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:18.845+00:00",
+      "sim_time": 56.86,
+      "type": "INTERPRETED",
+      "message": "intent=explore target=None source=RULE_BASED_FALLBACK"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:19.044+00:00",
+      "sim_time": 56.86,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-1) est=(0.09, 0.83) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:19.215+00:00",
+      "sim_time": 56.9,
+      "type": "RRT_PLAN",
+      "message": "explore -> (0.72, 0.88) (4 waypoints)"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:19.748+00:00",
+      "sim_time": 57.12,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-2) est=(0.39, 0.55) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:22.122+00:00",
+      "sim_time": 58.46,
+      "type": "STUCK",
+      "message": "Stuck at (0.56, 0.80); recovery 1/3"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:22.370+00:00",
+      "sim_time": 58.53,
+      "type": "RRT_PLAN",
+      "message": "explore -> (0.08, 0.08) (16 waypoints)"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:28.188+00:00",
+      "sim_time": 61.73,
+      "type": "OBJECT_DETECTED",
+      "message": "traffic light (target-3) est=(0.37, 0.56) conf=0.42"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:31.311+00:00",
+      "sim_time": 63.52,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-4) est=(0.25, 0.29) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:34.208+00:00",
+      "sim_time": 65.31,
+      "type": "OBJECT_DETECTED",
+      "message": "traffic light (target-5) est=(0.43, 0.25) conf=0.42"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:35.463+00:00",
+      "sim_time": 66.08,
+      "type": "OBJECT_DETECTED",
+      "message": "umbrella (target-6) est=(0.59, 0.33) conf=0.44"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:37.224+00:00",
+      "sim_time": 67.1,
+      "type": "OBJECT_DETECTED",
+      "message": "person (target-7) est=(0.65, 0.54) conf=0.45"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:47.112+00:00",
+      "sim_time": 72.74,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-8) est=(0.15, 0.16) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:51.026+00:00",
+      "sim_time": 75.04,
+      "type": "OBJECT_DETECTED",
+      "message": "person (target-9) est=(0.61, 0.13) conf=0.69"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:51.914+00:00",
+      "sim_time": 75.55,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-10) est=(1.15, 0.04) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:53.157+00:00",
+      "sim_time": 76.32,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-11) est=(1.68, -0.17) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:14:55.314+00:00",
+      "sim_time": 77.6,
+      "type": "OBJECT_DETECTED",
+      "message": "soda_can (target-12) est=(0.27, 0.16) conf=1.00"
+    },
+    {
+      "timestamp": "2026-12-18T06:15:02.186+00:00",
+      "sim_time": 81.7,
+      "type": "OBJECT_DETECTED",
+      "message": "stop sign (target-13) est=(0.38, 0.17) conf=0.48"
+    },
+    {
+      "timestamp": "2026-12-18T06:15:15.904+00:00",
+      "sim_time": 90.08,
+      "type": "GOAL_REACHED",
+      "message": "Reached navigation goal (0.08, 0.08)"
+    },
+    {
+      "timestamp": "2026-12-18T06:15:16.216+00:00",
+      "sim_time": 90.14,
+      "type": "RRT_PLAN",
+      "message": "explore -> (1.04, 0.08) (12 waypoints)"
+    },
+    {
+      "timestamp": "2026-12-18T06:15:31.931+00:00",
+      "sim_time": 99.14,
+      "type": "STOP",
+      "message": "Mission stopped by user"
+    }
+  ]
+}

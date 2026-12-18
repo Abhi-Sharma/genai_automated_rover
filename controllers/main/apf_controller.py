@@ -1,136 +1,176 @@
+"""APF waypoint follower for the e-puck differential drive."""
+
+from collections import deque
 from typing import Tuple
-from robot import Robot
-from deliberative_layer import Waypoint, DeliberativeLayer, PathTraversalCompleted
+
 import numpy as np
+
+from deliberative_layer import PathTraversalCompleted
 from logger import Logger
 
 
 class APFController:
+    # e-puck dimensions (wheel angular speed is the Webots motor command unit).
+    WHEEL_RADIUS = 0.0205
+    AXLE_LENGTH = 0.052
+    MAX_WHEEL_SPEED = 6.2
+    MAX_LINEAR_SPEED = 0.075
+    MAX_ANGULAR_SPEED = 2.0
+    ALIGNMENT_ANGLE = 0.42
+
     def __init__(
         self,
-        robot: Robot,
-        deliberative_layer: DeliberativeLayer,
+        robot,
+        deliberative_layer,
         *,
-        distance_to_goal_threshold: float = 0.1,
+        distance_to_goal_threshold: float = 0.025,
+        stuck_window: int = 50,
+        stuck_distance: float = 0.015,
     ) -> None:
         self.__robot = robot
         self.__distance_threshold = distance_to_goal_threshold
         self.__deliberative_layer = deliberative_layer
         self.__destination = None
+        self.__waypoint_index = -1
+        self.__stuck_window = stuck_window
+        self.__stuck_distance = stuck_distance
+        self.__progress = deque(maxlen=stuck_window)
+        self.__stuck = False
+        self.debug_state = {}
 
-    def __get_destination(self) -> Waypoint:
-        return self.__deliberative_layer.get_next_waypoint()
+    def reset(self) -> None:
+        self.__destination = None
+        self.__waypoint_index = -1
+        self.__progress.clear()
+        self.__stuck = False
+        self.debug_state = {}
 
-    def __get_heading_vector(self) -> np.ndarray:
-        """Calculates the heading vector from the current position to the goal position."""
-        return self.__destination.to_numpy() - self.__robot.get_current_position()
+    @staticmethod
+    def _wrap_angle(angle: float) -> float:
+        return float(np.arctan2(np.sin(angle), np.cos(angle)))
 
-    def __get_attractive_force(
-        self,
-        max_magnitude=5,
-    ) -> np.ndarray:
-        heading = self.__get_heading_vector()
-        return (max_magnitude / (np.linalg.norm(heading) + 1e-6)) * (heading)
+    def _advance_to_unreached_waypoint(self, position):
+        """Skip all route samples already inside the reached tolerance."""
+        while True:
+            if self.__destination is None:
+                self.__destination = self.__deliberative_layer.get_next_waypoint()
+                self.__waypoint_index += 1
+            delta = self.__destination.to_numpy() - position
+            distance = float(np.linalg.norm(delta))
+            if distance > self.__distance_threshold:
+                return delta, distance
+            Logger.info(
+                f"Waypoint {self.__waypoint_index} {self.__destination} reached "
+                f"within {distance:.3f} m."
+            )
+            self.__destination = None
 
-    def __get_distance_to_waypoint(self) -> float:
-        return np.linalg.norm(self.__get_heading_vector())
+    def _repulsive_force(self) -> np.ndarray:
+        readings = np.asarray(self.__robot.get_distances(), dtype=float)
+        # Sensor lookup is inverse range: 0 is contact and 1000 is clear.
+        proximity = np.clip(1.0 - readings / self.__robot.MAX_DISTANCE_SENSOR_VALUE, 0, 1)
+        magnitudes = 7.0 * proximity**2
+        angles = self.__robot.get_sensors_angles()
+        vectors = np.column_stack((np.cos(angles), np.sin(angles)))
+        return -np.sum(vectors * magnitudes[:, None], axis=0)
 
-    def __filter_angle(self, angle: float) -> float:
-        """Returns the proportional control output for a given target and current value."""
-
-        front_distance = self.__robot.get_front_distance()
-
-        filter_amount = (
-            self.__map(front_distance, 0, 200, 12, 0.9) if front_distance < 200 else 0.9
-        )
-        return angle * filter_amount
-
-    def __map(self, value, from_lower, from_higher, to_lower, to_higher):
-        """
-        Maps a value from the range [`from_lower`, `from_higher`] to
-            the range [`to_lower`, `to_higher`].
-        """
-        mapped_value = (value - from_lower) * (to_higher - to_lower) / (
-            from_higher - from_lower
-        ) + to_lower
-        return np.clip(mapped_value, min(to_lower, to_higher), max(to_lower, to_higher))
-
-    def __vector_to_components(self, magnitude: float, angle: float) -> np.ndarray:
-        """Calculate the x and y components of a vector."""
-        x = magnitude * np.cos(angle)
-        y = magnitude * np.sin(angle)
-        return np.array([x, y])
-
-    def __get_total_repulsive_force(self, max_magnitude: float = 10) -> np.ndarray:
-        """Return the repulsive forces relative to the obstacles distances as 2D vectors."""
-        distances = self.__map(
-            self.__robot.get_distances(),
-            0,
-            self.__robot.MAX_DISTANCE_SENSOR_VALUE,
-            max_magnitude,
-            0,
-        )
-        sensors_angles = self.__robot.get_sensors_angles()
-        return -np.sum(
-            [
-                self.__vector_to_components(distance, angle)
-                for distance, angle in zip(distances, sensors_angles)
-            ],
-            axis=0,
+    def _wheel_speeds(self, linear: float, angular: float) -> Tuple[float, float]:
+        left_linear = linear - angular * self.AXLE_LENGTH / 2.0
+        right_linear = linear + angular * self.AXLE_LENGTH / 2.0
+        left = left_linear / self.WHEEL_RADIUS
+        right = right_linear / self.WHEEL_RADIUS
+        return tuple(
+            float(np.clip(value, -self.MAX_WHEEL_SPEED, self.MAX_WHEEL_SPEED))
+            for value in (left, right)
         )
 
-    def __get_total_force(self) -> np.ndarray:
-        """Sums the repulsive force with the attractive force"""
-        return self.__get_total_repulsive_force() + self.__get_attractive_force()
+    def _update_stuck(self, position, distance, heading_error, linear):
+        self.__progress.append((np.asarray(position, dtype=float).copy(), distance))
+        if len(self.__progress) < self.__stuck_window:
+            return
+        start_pos, start_distance = self.__progress[0]
+        moved = float(np.linalg.norm(np.asarray(position) - start_pos))
+        progressed = start_distance - distance
+        # Large heading corrections are intentional in-place alignment. Only
+        # flag stuck when forward motion was requested and alignment was good.
+        if (
+            abs(heading_error) <= self.ALIGNMENT_ANGLE
+            # Include slow final-approach commands. Their deliberate speed cap
+            # is 0.025 m/s, so a strict >0.025 check made that mode invisible
+            # to stuck detection.
+            and linear > 0.005
+            and moved < self.__stuck_distance
+            and progressed < self.__stuck_distance / 2
+        ):
+            self.__stuck = True
 
-    def compute_motors_speed(self) -> Tuple[float, float]:
-        if self.__destination is None:
-            self.__destination = self.__get_destination()
+    @property
+    def stuck(self) -> bool:
+        return self.__stuck
 
-        distance_to_waypoint = self.__get_distance_to_waypoint()
-        total_force = self.__get_total_force()
+    def acknowledge_stuck(self) -> None:
+        self.__stuck = False
+        self.__progress.clear()
 
-        # stop if too close to the goal
-        if distance_to_waypoint <= self.__distance_threshold:
-            Logger.info(f"{self.__destination} reached.")
-            try:
-                self.__destination = self.__get_destination()
-            except PathTraversalCompleted:
-                return 0, 0
+    @property
+    def current_waypoint(self):
+        return self.__destination
 
-        target_goal = np.arctan2(total_force[1], total_force[0])
-        angle_difference = target_goal - self.__robot.get_current_angle()
-        # changing the range of the angle to the range [-pi, pi]
-        angle_difference = np.arctan2(
-            np.sin(angle_difference), np.cos(angle_difference)
-        )
+    @property
+    def current_waypoint_index(self):
+        return self.__waypoint_index
 
-        raw_speed_angle_component = self.__map(
-            abs(angle_difference),
-            np.pi / 2,
-            0,
-            0,
-            self.__robot.MAX_SPEED,
-        )
-        raw_speed_distance_component = self.__map(
-            distance_to_waypoint,
-            0,
-            1,
-            0,
-            self.__robot.MAX_SPEED,
-        )
+    def compute_motors_speed(self, *, final_approach: bool = False) -> Tuple[float, float]:
+        position = self.__robot.get_current_position()
+        try:
+            delta, distance = self._advance_to_unreached_waypoint(position)
+        except PathTraversalCompleted:
+            self.debug_state = {"goal_reached": True, "position": position.tolist()}
+            return 0.0, 0.0
 
-        raw_speed = 0.8 * raw_speed_angle_component + 0.2 * raw_speed_distance_component
-        angle_difference = self.__filter_angle(angle_difference)
+        attractive = 5.0 * delta / max(distance, 1e-9)
+        repulsive = self._repulsive_force()
+        total = attractive + repulsive
+        if float(np.linalg.norm(total)) < 0.2:
+            # Resolve a near-perfect APF cancellation without dropping obstacle
+            # forces: bias a little toward the goal and let the stuck monitor
+            # request a bounded recovery if this still cannot make progress.
+            total = attractive * 0.25 + repulsive
+        target_heading = float(np.arctan2(total[1], total[0]))
+        heading_error = self._wrap_angle(target_heading - float(self.__robot.get_current_angle()))
 
-        left_speed = raw_speed - angle_difference
-        right_speed = raw_speed + angle_difference
+        alignment_angle = 0.22 if final_approach else self.ALIGNMENT_ANGLE
+        if abs(heading_error) > alignment_angle:
+            linear = 0.0
+            angular = float(np.clip(2.0 * heading_error,
+                                    -self.MAX_ANGULAR_SPEED, self.MAX_ANGULAR_SPEED))
+        else:
+            front = float(self.__robot.get_front_distance())
+            front_proximity = np.clip(1.0 - front / self.__robot.MAX_DISTANCE_SENSOR_VALUE, 0, 1)
+            obstacle_scale = float(np.clip(1.0 - 0.9 * front_proximity, 0.18, 1.0))
+            speed_limit = 0.025 if final_approach else self.MAX_LINEAR_SPEED
+            linear = min(speed_limit, 0.8 * distance) * obstacle_scale
+            linear *= max(0.35, float(np.cos(heading_error)))
+            angular = float(np.clip(2.0 * heading_error,
+                                    -self.MAX_ANGULAR_SPEED, self.MAX_ANGULAR_SPEED))
 
-        left_speed, right_speed = map(
-            lambda speed: np.clip(
-                speed, -self.__robot.MAX_SPEED, self.__robot.MAX_SPEED
-            ),
-            [left_speed, right_speed],
-        )
-
-        return left_speed, right_speed
+        self._update_stuck(position, distance, heading_error, linear)
+        left, right = self._wheel_speeds(linear, angular)
+        self.debug_state = {
+            "goal_reached": False,
+            "position": [float(position[0]), float(position[1])],
+            "heading": float(self.__robot.get_current_angle()),
+            "waypoint_index": self.__waypoint_index,
+            "waypoint": [self.__destination.x, self.__destination.y],
+            "distance": distance,
+            "heading_error": heading_error,
+            "attractive": attractive.tolist(),
+            "repulsive": repulsive.tolist(),
+            "linear_velocity": linear,
+            "angular_velocity": angular,
+            "left_wheel_speed": left,
+            "right_wheel_speed": right,
+            "stuck": self.__stuck,
+            "navigation_mode": "FINAL_APPROACH" if final_approach else "PATH_FOLLOWING",
+        }
+        return left, right
