@@ -78,7 +78,7 @@ SHOW_RRT_ANIMATION = False  # avoid a second GUI event loop inside Webots
 # object detection options
 ENABLE_OBJECT_DETECTION = True  # enable object detection
 OBJECT_DETECTION_ALGORITHM = "YOLO"  # "SIFT" or "YOLO"
-SKIP_FRAMES = 8  # increase this number to increase simulation speed at the cost of object detection accuracy
+SKIP_FRAMES = 16  # balance CPU YOLO overhead with Webots simulation speed
 MIN_REPLAN_INTERVAL_STEPS = 25
 NAVIGATION_LOG_INTERVAL_STEPS = 32
 MAX_RECOVERY_ATTEMPTS = 3
@@ -180,6 +180,9 @@ if __name__ == "__main__":
     coverage_cells = _free_coverage_cells()
     covered_cells = set()
     failed_goals = []
+    camera_frame_count = [0]
+    camera_status = ["waiting"]
+    last_error_or_recovery = [""]
 
     def _remaining_exploration_cells():
         return [
@@ -197,6 +200,7 @@ if __name__ == "__main__":
         snapshot = mission_manager.as_dict()
         remaining_cells = _remaining_exploration_cells()
         wp = speed_controller.current_waypoint
+        active_path = deliberative_layer.get_path()
         fields = {
             "mission_id": snapshot["mission_id"],
             "mission_state": snapshot["mission_state"],
@@ -208,6 +212,22 @@ if __name__ == "__main__":
             "start_position": snapshot["start_position"],
             "failure_reason": snapshot["failure_reason"],
             "interpreter_source": snapshot["interpreter_source"],
+            "model_status": planner.get_model_status(),
+            "planned_path": f"{len(active_path)} waypoints" if active_path else "none",
+            "camera_frame_count": camera_frame_count[0],
+            "camera_status": camera_status[0],
+            "visited_sectors": len(covered_cells),
+            "total_sectors": len(coverage_cells),
+            "remaining_sectors": len(remaining_cells),
+            "blocked_sectors": len(failed_goals),
+            "exploration_coverage_pct": (
+                round(100.0 * len(covered_cells) / len(coverage_cells), 2)
+                if coverage_cells else 0.0
+            ),
+            "current_exploration_target": snapshot["current_navigation_goal"],
+            "stuck_detected": bool(speed_controller.stuck),
+            "recovery_attempts": recovery_attempts,
+            "last_error_or_recovery": last_error_or_recovery[0],
             "explored_areas": f"{len(covered_cells)} / {len(coverage_cells)} sectors",
             "remaining_exploration_goals": len(remaining_cells),
             "object_inventory": target_tracker.get_inventory(),
@@ -321,6 +341,27 @@ if __name__ == "__main__":
                 completion_status="mission stopped by user",
             )
             _finalize_mission_report(robot.get_current_position())
+        elif request and request["type"] == "reset":
+            mission_worker.cancel_pending()
+            pending_job = pending_kind = pending_generation = None
+            robot.set_motors_speeds(0, 0)
+            deliberative_layer.clear_path()
+            deliberative_layer.set_avoid_regions([])
+            speed_controller.reset()
+            replan_requested = False
+            covered_cells.clear()
+            failed_goals.clear()
+            recovery_attempts = 0
+            sightings.clear()
+            target_tracker.reset_inventory()
+            mission_manager.record = None
+            update_status(
+                status="idle", selected_action="", selected_target="",
+                target_state="", target_world_position=None, target_range=None,
+                goal=None, explanation="System reset. Enter a mission to begin.",
+                safety_status="motors stopped", completion_status="waiting for a mission",
+                clarification_question="", detector_note="", mission_report=None,
+            )
         elif request and request["type"] == "pause":
             if mission_manager.pause():
                 mission_worker.cancel_pending()
@@ -597,6 +638,8 @@ if __name__ == "__main__":
         )
         if mission_manager.is_running and ENABLE_OBJECT_DETECTION and counter == 0:
             image = robot.get_camera_image()
+            camera_frame_count[0] += 1
+            camera_status[0] = f"updated at t={float(robot.getTime()):.1f}s ({image.shape[1]}x{image.shape[0]})"
             detected_objects = object_recognizer.detect_objects(
                 image, model=OBJECT_DETECTION_ALGORITHM
             )
@@ -617,7 +660,11 @@ if __name__ == "__main__":
                     visualizer.draw_detected_objects_on_display(
                         (detected["distance"], detected["angle"])
                     )
-                    if detected.get("confidence", 0.0) < 0.40:
+                    min_conf = 0.40 if "webots" in str(detected.get("source", "")).lower() else 0.55
+                    if detected.get("confidence", 0.0) < min_conf:
+                        continue
+                    xmin, xmax, ymin, ymax = play_area
+                    if not (xmin - 0.05 <= world[0] <= xmax + 0.05 and ymin - 0.05 <= world[1] <= ymax + 0.05):
                         continue
                     update = target_tracker.observe(
                         detected, world, float(robot.getTime())
@@ -673,6 +720,11 @@ if __name__ == "__main__":
             critical_latched = True
             critical_recovery = False
             mission_manager.record_event("OBSTACLE", f"Critical front proximity (raw={front_raw:.0f}); motors stopped", float(robot.getTime()))
+            obj = (mission_manager.mission or {}).get("objective")
+            if obj == "explore" and mission_manager.navigation_goal is not None and _remaining_exploration_cells():
+                failed_goals.append(mission_manager.navigation_goal)
+                mission_manager.clear_navigation_goal()
+                last_error_or_recovery[0] = "front obstacle at frontier; switching sector"
             if deliberative_layer.get_path() is not None:
                 replan_requested = True
                 needs_replan = True
@@ -682,6 +734,10 @@ if __name__ == "__main__":
         update_status(
             current_position=[float(position[0]), float(position[1])],
             current_heading=float(robot.get_current_angle()),
+            obstacle_info=(
+                f"front={sensor_report['front_risk']} ({front_raw:.0f}), "
+                f"left={sensor_report['left_risk']}, right={sensor_report['right_risk']}"
+            ),
         )
         _mark_coverage(position, coverage_cells, covered_cells)
         selected_target = None
@@ -827,8 +883,7 @@ if __name__ == "__main__":
 
         # 3. follow path
         if (not mission_manager.is_running or replan_requested or pending_job is not None
-                or deliberative_layer.get_path() is None
-                or (critical_obstacle and not critical_recovery)):
+                or deliberative_layer.get_path() is None):
             robot.set_motors_speeds(0, 0)
         else:
             candidate_target = target_tracker.get(mission_manager.selected_target_id)
@@ -840,6 +895,12 @@ if __name__ == "__main__":
             left_speed, right_speed = speed_controller.compute_motors_speed(
                 final_approach=final_approach
             )
+            if critical_obstacle and not critical_recovery:
+                # Never drive forward into a critical front obstacle, but allow
+                # safe in-place rotation so the rover can turn away and clear it.
+                if (left_speed + right_speed) > 0:
+                    turn_dir = 1.0 if sensor_report["data"]["left"] >= sensor_report["data"]["right"] else -1.0
+                    left_speed, right_speed = -2.0 * turn_dir, 2.0 * turn_dir
             robot.set_motors_speeds(left_speed, right_speed)
             if speed_controller.debug_state.get("goal_reached"):
                 Logger.info(f"Final goal {mission_manager.navigation_goal} reached; route complete.")
@@ -884,16 +945,26 @@ if __name__ == "__main__":
                 needs_replan = True
                 replan_reason = "insufficient progress at waypoint"
                 if recovery_attempts >= MAX_RECOVERY_ATTEMPTS:
-                    sim_t = float(robot.getTime())
-                    mission_manager.record_event("FAILED", "Stuck after three safe route attempts", sim_t)
-                    mission_manager.fail("stuck after three safe route attempts", simulation_time=sim_t)
-                    update_status(status="failed", selected_action="stop",
-                                  safety_status="recovery limit reached; motors stopped",
-                                  completion_status="stuck after three safe route attempts")
-                    _finalize_mission_report(position)
+                    if objective == "explore" and _remaining_exploration_cells():
+                        recovery_attempts = 0
+                        last_error_or_recovery[0] = "marked sector blocked; trying next reachable sector"
+                        replan_requested = True
+                        needs_replan = True
+                        update_status(status="replanning", safety_status="sector blocked; selecting next frontier",
+                                      completion_status=last_error_or_recovery[0])
+                    else:
+                        sim_t = float(robot.getTime())
+                        last_error_or_recovery[0] = "stuck after three safe route attempts"
+                        mission_manager.record_event("FAILED", "Stuck after three safe route attempts", sim_t)
+                        mission_manager.fail("stuck after three safe route attempts", simulation_time=sim_t)
+                        update_status(status="failed", selected_action="stop",
+                                      safety_status="recovery limit reached; motors stopped",
+                                      completion_status="stuck after three safe route attempts")
+                        _finalize_mission_report(position)
                 else:
+                    last_error_or_recovery[0] = f"recovery attempt {recovery_attempts}/{MAX_RECOVERY_ATTEMPTS}"
                     update_status(status="replanning", safety_status="stuck; route cleared for safe recovery",
-                                  completion_status=f"recovery attempt {recovery_attempts}/{MAX_RECOVERY_ATTEMPTS}")
+                                  completion_status=last_error_or_recovery[0])
             if simulation_tick % NAVIGATION_LOG_INTERVAL_STEPS == 0:
                 state = speed_controller.debug_state
                 Logger.info(

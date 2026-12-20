@@ -24,7 +24,7 @@ class APFController:
         deliberative_layer,
         *,
         distance_to_goal_threshold: float = 0.025,
-        stuck_window: int = 50,
+        stuck_window: int = 120,
         stuck_distance: float = 0.015,
     ) -> None:
         self.__robot = robot

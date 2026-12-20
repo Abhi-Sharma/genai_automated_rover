@@ -131,8 +131,16 @@ class GenerativePlanner:
         self._tokenizer = None
         self._model = None
         self._model_failed = False
+        self._model_error = None
         self._goal_history = []
         self._log_path = Path("mission_log.txt")
+
+    def get_model_status(self) -> str:
+        if self._model is not None:
+            return f"{self.model_name} (loaded on CPU)"
+        if self._model_failed:
+            return f"{self.model_name} (unavailable; using {FALLBACK_SOURCE})"
+        return f"{self.model_name} (not loaded yet; local_only={os.environ.get('GENAI_ALLOW_DOWNLOAD', '0') != '1'})"
 
     def plan(
         self,
@@ -273,6 +281,7 @@ class GenerativePlanner:
             self._load()
         except Exception as error:
             self._model_failed = True
+            self._model_error = str(error)
             Logger.warning(
                 f"Could not load local GenAI model {self.model_name}: {error}. "
                 "Continuing with the rover's local safety planner. "
@@ -297,6 +306,7 @@ class GenerativePlanner:
                 )
         except Exception as error:
             self._model_failed = True
+            self._model_error = str(error)
             Logger.warning(
                 f"GenAI inference failed: {error}. "
                 "Continuing with the rover's local safety planner."
@@ -345,15 +355,9 @@ class GenerativePlanner:
                 candidates = [
                     (float(gx), float(gy)) for gx, gy in exploration_candidates
                 ]
-                history = self._goal_history[-24:]
+                # Nearest reachable unexplored sector selection
                 candidates.sort(
-                    key=lambda point: (
-                        min(
-                            [np.hypot(point[0] - gx, point[1] - gy) for gx, gy in history]
-                            or [0.6]
-                        ) - 0.25 * np.hypot(point[0] - x, point[1] - y)
-                    ),
-                    reverse=True,
+                    key=lambda point: np.hypot(point[0] - x, point[1] - y)
                 )
             else:
                 candidates = [
@@ -512,9 +516,17 @@ class GenerativePlanner:
             candidates.append(goal)
 
         # Deterministic grid fallback gives reproducible, auditable safety behavior.
-        for x in np.linspace(xmin + 0.10, xmax - 0.10, 12):
-            for y in np.linspace(ymin + 0.10, ymax - 0.10, 12):
-                candidates.append((float(x), float(y)))
+        # Sort by distance to the proposed goal so an out-of-bounds approach
+        # snaps to the nearest safe point instead of jumping to (0.10, 0.10).
+        grid_candidates = [
+            (float(x), float(y))
+            for x in np.linspace(xmin + 0.10, xmax - 0.10, 12)
+            for y in np.linspace(ymin + 0.10, ymax - 0.10, 12)
+        ]
+        grid_candidates.sort(
+            key=lambda pt: (pt[0] - float(goal[0])) ** 2 + (pt[1] - float(goal[1])) ** 2
+        )
+        candidates.extend(grid_candidates)
 
         for candidate in candidates:
             if not (
@@ -800,7 +812,7 @@ def interpret_clear_command(command: str) -> Optional[dict]:
         )
 
     if re.fullmatch(
-        r"explore (the )?(room|arena|environment)? ?while avoiding (all )?"
+        r"explore (the )?((entire|whole|full) )?(room|arena|environment)? ?while avoiding (all )?"
         r"(obstacles|high risk( areas)?|risky areas|dangerous areas)", text
     ) or text in {"explore while avoiding obstacles safely", "explore safely around obstacles"}:
         return _mission(

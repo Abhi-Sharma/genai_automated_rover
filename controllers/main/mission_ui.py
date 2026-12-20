@@ -30,6 +30,20 @@ _status = {
     "current_heading": None,
     "current_waypoint": None,
     "current_waypoint_index": None,
+    "planned_path": "none",
+    "obstacle_info": "not evaluated",
+    "model_status": "not loaded",
+    "camera_frame_count": 0,
+    "camera_status": "waiting",
+    "exploration_coverage_pct": 0.0,
+    "visited_sectors": 0,
+    "total_sectors": 0,
+    "remaining_sectors": 0,
+    "blocked_sectors": 0,
+    "current_exploration_target": None,
+    "stuck_detected": False,
+    "recovery_attempts": 0,
+    "last_error_or_recovery": "",
     "explored_areas": "0 / 0 sectors",
     "remaining_exploration_goals": 0,
     "object_inventory": [],
@@ -61,7 +75,7 @@ PAGE = r"""<!doctype html>
 <body><main>
   <section class="card"><h1>Rover Mission Control</h1><div class="muted">Describe the mission in ordinary English. SmolLM2 interprets it; the safety-checked rover planner chooses goals and controls no motors directly.</div>
     <textarea id="command" maxlength="400" placeholder="Example: Explore the arena while avoiding high-risk areas."></textarea>
-    <button id="start" onclick="sendMission()">Start mission</button><button class="secondary" onclick="control('pause')">Pause</button><button class="secondary" onclick="control('resume')">Resume</button><button class="secondary" onclick="control('stop')">Stop</button>
+    <button id="start" onclick="sendMission()">Start mission</button><button class="secondary" onclick="control('pause')">Pause</button><button class="secondary" onclick="control('resume')">Resume</button><button class="secondary" onclick="control('stop')">Stop</button><button class="secondary" onclick="control('reset')">Reset</button><button class="secondary" onclick="returnToStart()">Return to Start</button>
     <div class="muted" id="feedback" role="status"></div>
   </section>
   <section class="card"><h2>Mission status <span id="status" class="status">idle</span></h2>
@@ -76,7 +90,12 @@ PAGE = r"""<!doctype html>
       <div class="item"><div class="label">Generated goal</div><div class="value" id="goal"></div></div>
       <div class="item"><div class="label">Current position &amp; heading</div><div class="value" id="position"></div></div>
       <div class="item"><div class="label">Current waypoint</div><div class="value" id="waypoint"></div></div>
+      <div class="item"><div class="label">Planned path</div><div class="value" id="plannedPath"></div></div>
+      <div class="item"><div class="label">Obstacle info</div><div class="value" id="obstacleInfo"></div></div>
+      <div class="item"><div class="label">GenAI model status</div><div class="value" id="modelStatus"></div></div>
+      <div class="item"><div class="label">Camera feed</div><div class="value" id="cameraStatus"></div></div>
       <div class="item"><div class="label">Exploration coverage</div><div class="value" id="exploration"></div></div>
+      <div class="item"><div class="label">Stuck / recovery</div><div class="value" id="stuckStatus"></div></div>
       <div class="item"><div class="label">Explanation</div><div class="value" id="explanation"></div></div>
       <div class="item"><div class="label">Safety validation</div><div class="value" id="safety"></div></div>
       <div class="item"><div class="label">Decision source</div><div class="value" id="source"></div></div>
@@ -102,6 +121,7 @@ async function sendMission(){
   button.disabled=false;
 }
 async function control(action){try{const r=await fetch('/api/'+action,{method:'POST'});const d=await r.json();document.getElementById('feedback').textContent=d.message||action+' requested.';}catch(e){document.getElementById('feedback').textContent='Could not reach the rover controller.';}}
+async function returnToStart(){document.getElementById('command').value='Return to the starting position.';await sendMission();}
 function setText(id,value){document.getElementById(id).textContent=value||'—';}
 async function refresh(){try{const r=await fetch('/api/status');const s=await r.json();
   setText('status',s.status);setText('original',s.original_command);setText('missionIdentity',`${s.mission_id||'—'} · ${s.mission_state||'IDLE'}`);setText('interpretation',s.mission&&s.mission.mission_name);setText('intentTarget',s.mission?`${s.mission.objective} · ${s.mission.target_object||'no object target'}`:'—');
@@ -110,7 +130,13 @@ async function refresh(){try{const r=await fetch('/api/status');const s=await r.
   const yawText=s.current_heading!=null?` · yaw=${s.current_heading.toFixed(2)} rad`:'';
   setText('position',posText+yawText);
   setText('waypoint',s.current_waypoint?`#${s.current_waypoint_index}: (${s.current_waypoint[0].toFixed(2)}, ${s.current_waypoint[1].toFixed(2)})`:'—');
-  setText('exploration',`${s.explored_areas||'0 / 0 sectors'} · remaining goals: ${s.remaining_exploration_goals??0}`);
+  setText('plannedPath',s.planned_path);
+  setText('obstacleInfo',s.obstacle_info);
+  setText('modelStatus',s.model_status);
+  setText('cameraStatus',`frames=${s.camera_frame_count??0} · ${s.camera_status||'waiting'}`);
+  const pct=(s.exploration_coverage_pct!=null)?Number(s.exploration_coverage_pct).toFixed(1):'0.0';
+  setText('exploration',`Visited: ${s.visited_sectors??0}/${s.total_sectors??0} (${pct}%) · Remaining: ${s.remaining_sectors??0} · Blocked: ${s.blocked_sectors??0}`);
+  setText('stuckStatus',`stuck=${Boolean(s.stuck_detected)} · attempts=${s.recovery_attempts??0}${s.last_error_or_recovery?' · '+s.last_error_or_recovery:''}`);
   setText('explanation',s.explanation);setText('safety',s.safety_status);setText('source',s.decision_source||s.interpreter_source);setText('completion',s.completion_status);setText('failure',s.failure_reason||s.clarification_question);
   const inv=s.object_inventory||[];
   document.getElementById('inventory').textContent=inv.length?inv.map(o=>`${o.object_id} | ${o.class_name} | conf=${o.confidence} | obs=${o.observations} | est=(${o.position[0].toFixed(2)}, ${o.position[1].toFixed(2)}) ±${o.uncertainty_m}m | ${o.source}`).join('\n'):'No objects detected yet.';
@@ -183,7 +209,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(404, {"message": "Not found"})
 
     def do_POST(self):
-        if self.path not in {"/api/mission", "/api/stop", "/api/pause", "/api/resume"}:
+        if self.path not in {"/api/mission", "/api/stop", "/api/pause", "/api/resume", "/api/reset"}:
             return self._send(404, {"message": "Not found"})
         if self.path != "/api/mission":
             request = {"type": self.path.rsplit("/", 1)[-1]}

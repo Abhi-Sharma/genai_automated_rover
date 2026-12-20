@@ -893,6 +893,28 @@ class Phase3IntegrationAndReportingTests(unittest.TestCase):
         self.assertIn("soda_can", text)
         self.assertIn("FOUND", text)
 
+    def test_explore_entire_environment_while_avoiding_obstacles(self):
+        from generative_planner import interpret_clear_command
+        mission = interpret_clear_command("Explore the entire environment while avoiding obstacles.")
+        self.assertIsNotNone(mission)
+        self.assertEqual(mission["objective"], "explore")
+        self.assertEqual(mission["completion_condition"], "arena_covered")
+
+    def test_safe_goal_snaps_to_nearest_valid_point_not_origin_corner(self):
+        planner = GenerativePlanner()
+        goal, _status = planner._safe_goal(
+            "approach",
+            (1.10, 0.21),
+            position=(0.90, 0.21),
+            yaw=0.0,
+            sightings=[],
+            play_area=(0.0, 1.12, 0.0, 1.12),
+            is_inside_obstacle=lambda _pt: False,
+        )
+        # Should snap near x=1.02, y=0.21, NOT jump across the arena to (0.10, 0.10)
+        self.assertGreater(goal[0], 0.90)
+        self.assertAlmostEqual(goal[1], 0.21, delta=0.10)
+
 
 if __name__ == "__main__":
     unittest.main()
